@@ -26,6 +26,8 @@ def client(monkeypatch):
     from app.reviews import ReviewStore
 
     main.app.state.review_store = ReviewStore()
+    from app.execution import DisabledRunner
+    main.app.state.runner = DisabledRunner()
 
     def unexpected_model_call(rule):
         pytest.fail("Mock analyze_rule before testing a successful /rule request")
