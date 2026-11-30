@@ -14,9 +14,11 @@ from app.try_nemotron import analyze_specification
 from app.try_nemotron import InvalidPlanError
 from app.plan_models import TestPlan
 from app.reviews import AnswerSubmission, ApprovalRequest, PlanReview, ReviewStore, RevisionRequest
+from app.execution import DisabledRunner, DispatchReceipt, dispatch_approved
 
 app = FastAPI()
 app.state.review_store = ReviewStore()
+app.state.runner = DisabledRunner()
 
 class BusinessRuleEndpoint(BaseModel):
     rule: str = Field(min_length=1)
@@ -134,6 +136,11 @@ def revise_plan(review_id: str, submission: RevisionRequest):
 @app.post("/reviews/{review_id}/approve", response_model=PlanReview)
 def approve_plan(review_id: str, submission: ApprovalRequest):
     return app.state.review_store.approve(review_id, submission)
+
+
+@app.post("/reviews/{review_id}/execute", response_model=DispatchReceipt, status_code=202)
+def execute_plan(review_id: str, submission: RevisionRequest):
+    return dispatch_approved(app.state.review_store, app.state.runner, review_id, submission.revision)
 
 
 
