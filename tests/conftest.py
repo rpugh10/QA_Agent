@@ -23,6 +23,9 @@ def client(monkeypatch):
     monkeypatch.setenv("NEBIUS_MODEL", "test-model")
 
     from app import main
+    from app.reviews import ReviewStore
+
+    main.app.state.review_store = ReviewStore()
 
     def unexpected_model_call(rule):
         pytest.fail("Mock analyze_rule before testing a successful /rule request")
