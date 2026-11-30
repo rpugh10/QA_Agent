@@ -13,7 +13,7 @@ from app.try_nemotron import analyze_rule
 from app.try_nemotron import analyze_specification
 from app.try_nemotron import InvalidPlanError
 from app.plan_models import TestPlan
-from app.reviews import AnswerSubmission, PlanReview, ReviewStore
+from app.reviews import AnswerSubmission, PlanReview, ReviewStore, RevisionRequest
 
 app = FastAPI()
 app.state.review_store = ReviewStore()
@@ -94,7 +94,7 @@ async def upload_file(file: UploadFile = File(...), rule: str = Form(..., min_le
     except APIStatusError as exc:
         raise HTTPException(status_code=502, detail="The model provider could not complete the request.") from exc
 
-    review = app.state.review_store.create(plan, rule)
+    review = app.state.review_store.create(plan, rule, specification)
     return {"filename": file.filename, "size_bytes": len(content), "rule": rule,
             "plan": plan, "review_id": review.review_id}
 
@@ -107,6 +107,28 @@ def get_review(review_id: str):
 @app.post("/reviews/{review_id}/answers", response_model=PlanReview)
 def answer_questions(review_id: str, submission: AnswerSubmission):
     return app.state.review_store.answer(review_id, submission)
+
+
+@app.post("/reviews/{review_id}/revise", response_model=PlanReview)
+def revise_plan(review_id: str, submission: RevisionRequest):
+    store = app.state.review_store
+    review, specification = store.revision_inputs(review_id, submission.revision)
+    context = {
+        "current_plan": review.plan.model_dump(),
+        "clarifications": [question.model_dump() for question in
+                           review.clarification_history + review.questions],
+    }
+    try:
+        plan = analyze_specification(specification, review.rule, review_context=context)
+    except InvalidPlanError as exc:
+        raise HTTPException(502, "The model did not return a valid revised plan after 2 attempts.") from exc
+    except APITimeoutError as exc:
+        raise HTTPException(504, "Request to the model timed out.") from exc
+    except APIConnectionError as exc:
+        raise HTTPException(502, "Could not connect to the model provider.") from exc
+    except APIStatusError as exc:
+        raise HTTPException(502, "The model provider could not complete the request.") from exc
+    return store.replace_plan(review_id, submission.revision, plan)
 
 
 
