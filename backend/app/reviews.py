@@ -6,7 +6,7 @@ from uuid import uuid4
 from copy import deepcopy
 
 from fastapi import HTTPException
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.plan_models import ClarificationQuestion, NonBlank, PlanModel, TestPlan
 
@@ -23,6 +23,17 @@ class AnswerSubmission(PlanModel):
 
 class RevisionRequest(PlanModel):
     revision: int = Field(ge=1)
+
+
+class ApprovalRequest(RevisionRequest):
+    approve: bool = Field(strict=True)
+
+    @field_validator("approve")
+    @classmethod
+    def require_explicit_approval(cls, value):
+        if not value:
+            raise ValueError("Approval requires approve=true.")
+        return value
 
 
 class ReviewQuestion(PlanModel):
@@ -124,6 +135,36 @@ class ReviewStore:
             if not any(question.answer is not None for question in review.questions):
                 raise HTTPException(409, "Answer a current clarification question before revising.")
             return review.model_copy(deep=True), deepcopy(self._specifications[review_id])
+
+    @staticmethod
+    def _check_ready(review):
+        # Answered questions still require regeneration and review of the revised plan.
+        if review.questions or review.plan.clarification_questions or any(
+            case.clarification_questions for case in review.plan.cases
+        ):
+            raise HTTPException(409, "Resolve clarification questions and revise the plan before approval.")
+        if not review.plan.cases or any(not case.expected_behavior for case in review.plan.cases):
+            raise HTTPException(409, "The plan needs test cases with expected behavior before approval.")
+
+    def approve(self, review_id: str, submission: ApprovalRequest) -> PlanReview:
+        with self._lock:
+            self._cleanup()
+            review = self._get(review_id)
+            if submission.revision != review.revision:
+                raise HTTPException(409, "Review changed. Fetch it again before approving.")
+            self._check_ready(review)
+            review.approved_revision = review.revision
+            return review.model_copy(deep=True)
+
+    def require_approved(self, review_id: str, revision: int) -> TestPlan:
+        """Future runner must obtain this snapshot immediately before dispatch."""
+        with self._lock:
+            self._cleanup()
+            review = self._get(review_id)
+            if revision != review.revision or review.approved_revision != review.revision:
+                raise HTTPException(409, "Explicit approval of the current plan is required before execution.")
+            self._check_ready(review)
+            return review.plan.model_copy(deep=True)
 
     def replace_plan(self, review_id: str, revision: int, plan: TestPlan) -> PlanReview:
         # Revalidate at the storage boundary, even for an already constructed model.

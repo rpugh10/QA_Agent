@@ -13,7 +13,7 @@ from app.try_nemotron import analyze_rule
 from app.try_nemotron import analyze_specification
 from app.try_nemotron import InvalidPlanError
 from app.plan_models import TestPlan
-from app.reviews import AnswerSubmission, PlanReview, ReviewStore, RevisionRequest
+from app.reviews import AnswerSubmission, ApprovalRequest, PlanReview, ReviewStore, RevisionRequest
 
 app = FastAPI()
 app.state.review_store = ReviewStore()
@@ -129,6 +129,11 @@ def revise_plan(review_id: str, submission: RevisionRequest):
     except APIStatusError as exc:
         raise HTTPException(502, "The model provider could not complete the request.") from exc
     return store.replace_plan(review_id, submission.revision, plan)
+
+
+@app.post("/reviews/{review_id}/approve", response_model=PlanReview)
+def approve_plan(review_id: str, submission: ApprovalRequest):
+    return app.state.review_store.approve(review_id, submission)
 
 
 
