@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 from uuid import uuid4
+from copy import deepcopy
 
 from fastapi import HTTPException
 from pydantic import Field
@@ -20,6 +21,10 @@ class AnswerSubmission(PlanModel):
     answers: list[ClarificationAnswer] = Field(min_length=1, max_length=100)
 
 
+class RevisionRequest(PlanModel):
+    revision: int = Field(ge=1)
+
+
 class ReviewQuestion(PlanModel):
     question_id: str
     case_index: int | None
@@ -34,11 +39,14 @@ class PlanReview(PlanModel):
     rule: str
     plan: TestPlan
     questions: list[ReviewQuestion]
+    approved_revision: int | None = None
+    clarification_history: list[ReviewQuestion] = Field(default_factory=list)
 
 
 class ReviewStore:
     def __init__(self, ttl=timedelta(hours=1), capacity=100, clock=None):
         self._reviews: dict[str, PlanReview] = {}
+        self._specifications: dict[str, dict] = {}
         self._lock = Lock()
         self._ttl = ttl
         self._capacity = capacity
@@ -49,6 +57,7 @@ class ReviewStore:
         for key in list(self._reviews):
             if self._reviews[key].expires_at <= now:
                 del self._reviews[key]
+                self._specifications.pop(key, None)
 
     def _get(self, review_id):
         review = self._reviews.get(review_id)
@@ -56,7 +65,7 @@ class ReviewStore:
             raise HTTPException(404, "Review not found or expired. Upload again to create a review.")
         return review
 
-    def create(self, plan: TestPlan, rule: str) -> PlanReview:
+    def create(self, plan: TestPlan, rule: str, specification: dict | None = None) -> PlanReview:
         with self._lock:
             self._cleanup()
             if len(self._reviews) >= self._capacity:
@@ -76,6 +85,8 @@ class ReviewStore:
                 revision=1, rule=rule, plan=plan.model_copy(deep=True), questions=questions,
             )
             self._reviews[review.review_id] = review
+            if specification is not None:
+                self._specifications[review.review_id] = deepcopy(specification)
             return review.model_copy(deep=True)
 
     def get(self, review_id: str) -> PlanReview:
@@ -99,4 +110,43 @@ class ReviewStore:
             for answer in submission.answers:
                 by_id[answer.question_id].answer = answer.answer
             review.revision += 1
+            review.approved_revision = None
+            return review.model_copy(deep=True)
+
+    def revision_inputs(self, review_id: str, revision: int):
+        with self._lock:
+            self._cleanup()
+            review = self._get(review_id)
+            if review.revision != revision:
+                raise HTTPException(409, "Review changed. Fetch it again before revising.")
+            if review_id not in self._specifications:
+                raise HTTPException(409, "Original specification unavailable. Upload again.")
+            if not any(question.answer is not None for question in review.questions):
+                raise HTTPException(409, "Answer a current clarification question before revising.")
+            return review.model_copy(deep=True), deepcopy(self._specifications[review_id])
+
+    def replace_plan(self, review_id: str, revision: int, plan: TestPlan) -> PlanReview:
+        # Revalidate at the storage boundary, even for an already constructed model.
+        plan = TestPlan.model_validate(plan.model_dump())
+        with self._lock:
+            self._cleanup()
+            review = self._get(review_id)
+            if review.revision != revision:
+                raise HTTPException(409, "Review changed during generation. Fetch it again before revising.")
+            questions = []
+            for case_index, group in [(None, plan.clarification_questions)] + [
+                (i, case.clarification_questions) for i, case in enumerate(plan.cases)
+            ]:
+                for question in group:
+                    questions.append(ReviewQuestion(
+                        question_id=str(uuid4()), case_index=case_index,
+                        clarification=question.model_copy(deep=True),
+                    ))
+            review.clarification_history.extend(
+                question.model_copy(deep=True) for question in review.questions if question.answer is not None
+            )
+            review.plan = plan
+            review.questions = questions
+            review.revision += 1
+            review.approved_revision = None
             return review.model_copy(deep=True)
