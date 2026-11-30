@@ -13,8 +13,10 @@ from app.try_nemotron import analyze_rule
 from app.try_nemotron import analyze_specification
 from app.try_nemotron import InvalidPlanError
 from app.plan_models import TestPlan
+from app.reviews import AnswerSubmission, PlanReview, ReviewStore
 
 app = FastAPI()
+app.state.review_store = ReviewStore()
 
 class BusinessRuleEndpoint(BaseModel):
     rule: str = Field(min_length=1)
@@ -32,6 +34,7 @@ def create_rule(item: BusinessRuleEndpoint):
     return {"answer": answer}
 
 class UploadResponse(BaseModel):
+    review_id: str
     filename: str | None
     size_bytes: int
     rule: str
@@ -91,7 +94,19 @@ async def upload_file(file: UploadFile = File(...), rule: str = Form(..., min_le
     except APIStatusError as exc:
         raise HTTPException(status_code=502, detail="The model provider could not complete the request.") from exc
 
-    return {"filename": file.filename, "size_bytes": len(content), "rule": rule, "plan": plan}
+    review = app.state.review_store.create(plan, rule)
+    return {"filename": file.filename, "size_bytes": len(content), "rule": rule,
+            "plan": plan, "review_id": review.review_id}
+
+
+@app.get("/reviews/{review_id}", response_model=PlanReview)
+def get_review(review_id: str):
+    return app.state.review_store.get(review_id)
+
+
+@app.post("/reviews/{review_id}/answers", response_model=PlanReview)
+def answer_questions(review_id: str, submission: AnswerSubmission):
+    return app.state.review_store.answer(review_id, submission)
 
 
 
