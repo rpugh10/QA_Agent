@@ -15,7 +15,7 @@ The interview MVP includes a bounded local execution demo with real pass/fail ev
 
 **Scope:** the local runner only accepts `GET /health` and `GET /broken-health` against its bundled target. It never executes model-generated Python or connects to user-supplied hosts. A reported pass covers HTTP status assertions only, not natural-language expectations or response-body correctness. Unsupported cases are marked `unsupported`, not passed.
 
-## Quick start: repeatable interview demo
+## Quick start
 
 Use Windows PowerShell from the repository root. Install standard Windows Python **3.13**; avoid the unrelated MSYS2 interpreter. If the existing `.venv313` works, keep it.
 
