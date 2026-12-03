@@ -1,0 +1,8 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "QA Agent interview demo target", "version": "1.0.0"},
+  "paths": {
+    "/health": {"get": {"responses": {"200": {"description": "Service is healthy"}}}},
+    "/broken-health": {"get": {"responses": {"200": {"description": "Service is healthy"}}}}
+  }
+}
