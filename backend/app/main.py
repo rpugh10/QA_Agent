@@ -8,6 +8,7 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, Authenti
 from fastapi import File, Form, UploadFile
 from fastapi.concurrency import run_in_threadpool
 import json
+import os
 
 from app.try_nemotron import analyze_rule
 from app.try_nemotron import analyze_specification
@@ -15,10 +16,25 @@ from app.try_nemotron import InvalidPlanError
 from app.plan_models import TestPlan
 from app.reviews import AnswerSubmission, ApprovalRequest, PlanReview, ReviewStore, RevisionRequest
 from app.execution import DisabledRunner, DispatchReceipt, dispatch_approved
+from app.demo_runner import BundledDemoRunner, DemoResult
+from app.demo_planner import plan_demo
+from app.try_nemotron import ProviderConfigurationError
 
-app = FastAPI()
+app = FastAPI(title="QA Agent", description="Generate, review, approve and evaluate API test plans. Local demo execution is opt-in.")
 app.state.review_store = ReviewStore()
-app.state.runner = DisabledRunner()
+app.state.runner = BundledDemoRunner() if os.getenv("QA_RUNNER") == "bundled-demo" else DisabledRunner()
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/config")
+def public_configuration():
+    return {"planner": "offline-demo" if os.getenv("QA_PLANNER") == "demo" else "nebius-nemotron",
+            "runner": "bundled-demo" if isinstance(app.state.runner, BundledDemoRunner) else "disabled",
+            "execution_scope": "Bundled read-only demo routes; HTTP status checks only."}
 
 class BusinessRuleEndpoint(BaseModel):
     rule: str = Field(min_length=1)
@@ -33,6 +49,8 @@ def create_rule(item: BusinessRuleEndpoint):
         raise HTTPException(status_code=502, detail="Invalid API key.") from exc
     except NotFoundError as exc:
         raise HTTPException(status_code=502, detail="Model not found.") from exc
+    except ProviderConfigurationError as exc:
+        raise HTTPException(503, "Nebius is not configured. See README setup instructions.") from exc
     return {"answer": answer}
 
 class UploadResponse(BaseModel):
@@ -41,6 +59,7 @@ class UploadResponse(BaseModel):
     size_bytes: int
     rule: str
     plan: TestPlan
+    planner: str
 
 
 @app.post("/upload", response_model=UploadResponse)
@@ -80,7 +99,12 @@ async def upload_file(file: UploadFile = File(...), rule: str = Form(..., min_le
         raise HTTPException(status_code=400, detail="The specification's 'paths' must be a JSON object.")
 
     try:
-        plan = await run_in_threadpool(analyze_specification, specification, rule)
+        if os.getenv("QA_PLANNER") == "demo":
+            plan = plan_demo(specification, rule)
+        else:
+            plan = await run_in_threadpool(analyze_specification, specification, rule)
+    except ProviderConfigurationError as exc:
+        raise HTTPException(503, "Nebius is not configured. See README setup instructions.") from exc
     except InvalidPlanError as exc:
         raise HTTPException(status_code=502, detail="The model did not return a valid test plan after 2 attempts.") from exc
     except APITimeoutError as exc:
@@ -98,7 +122,8 @@ async def upload_file(file: UploadFile = File(...), rule: str = Form(..., min_le
 
     review = app.state.review_store.create(plan, rule, specification)
     return {"filename": file.filename, "size_bytes": len(content), "rule": rule,
-            "plan": plan, "review_id": review.review_id}
+            "plan": plan, "review_id": review.review_id,
+            "planner": "offline-demo" if os.getenv("QA_PLANNER") == "demo" else "nebius-nemotron"}
 
 
 @app.get("/reviews/{review_id}", response_model=PlanReview)
@@ -121,7 +146,11 @@ def revise_plan(review_id: str, submission: RevisionRequest):
                            review.clarification_history + review.questions],
     }
     try:
+        if os.getenv("QA_PLANNER") == "demo":
+            raise HTTPException(409, "Offline fixture planning does not perform model revisions. Use live Nebius mode.")
         plan = analyze_specification(specification, review.rule, review_context=context)
+    except ProviderConfigurationError as exc:
+        raise HTTPException(503, "Nebius is not configured. See README setup instructions.") from exc
     except InvalidPlanError as exc:
         raise HTTPException(502, "The model did not return a valid revised plan after 2 attempts.") from exc
     except APITimeoutError as exc:
@@ -141,6 +170,13 @@ def approve_plan(review_id: str, submission: ApprovalRequest):
 @app.post("/reviews/{review_id}/execute", response_model=DispatchReceipt, status_code=202)
 def execute_plan(review_id: str, submission: RevisionRequest):
     return dispatch_approved(app.state.review_store, app.state.runner, review_id, submission.revision)
+
+
+@app.get("/executions/{job_id}", response_model=DemoResult)
+def execution_result(job_id: str):
+    if not isinstance(app.state.runner, BundledDemoRunner):
+        raise HTTPException(404, "Demo execution results are unavailable while the runner is disabled.")
+    return app.state.runner.get(job_id)
 
 
 

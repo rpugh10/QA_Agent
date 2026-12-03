@@ -41,6 +41,7 @@ def test_upload_accepts_specification(client, specification, monkeypatch, clarif
     review_id = response.json()["review_id"]
     assert client.get(f"/reviews/{review_id}").json()["plan"] == clarification_plan.model_dump()
     assert response.json() == {
+        "planner": "nebius-nemotron",
         "review_id": review_id,
         "filename": "openapi.json",
         "size_bytes": len(content),

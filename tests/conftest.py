@@ -16,6 +16,7 @@ def clarification_plan():
 
 @pytest.fixture
 def client(monkeypatch):
+    monkeypatch.delenv("QA_PLANNER", raising=False)
     # The provider client is created when app.main is first imported.
     # Override configuration before that import, even if a local .env exists.
     monkeypatch.setenv("NEBIUS_BASE_URL", "https://example.invalid/v1")
