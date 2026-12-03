@@ -2,7 +2,7 @@
 
 A FastAPI backend that turns an OpenAPI specification and business rules into a structured test plan using **NVIDIA Nemotron through Nebius Token Factory**. Users review the plan, answer questions, regenerate it, and explicitly approve a revision before execution.
 
-The interview MVP includes a bounded local execution demo with real pass/fail evidence. It is a backend application: **Swagger UI is the interface; React and cloud deployment are not implemented yet.**
+The MVP includes a bounded local execution demo with real pass/fail evidence. It is a backend application: **Swagger UI is the interface; React and cloud deployment are not implemented yet.**
 
 ## What works
 
