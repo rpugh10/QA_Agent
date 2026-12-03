@@ -52,7 +52,7 @@ Expected summary for the exact offline fixture:
 
 `/broken-health` deliberately returns **503** while its contract requires **200**. The failure demonstrates defect detection; it is not a failing backend unit test. Offline planning is deterministic fixture code, **not an LLM call**. Actual demo-target requests still run in the worker.
 
-Stop the server with **Ctrl+C**. Reviews and results expire after one hour and are lost on restart. Avoid `--reload` during the interview because saving files can discard temporary state.
+Stop the server with **Ctrl+C**. 
 
 ### Do it manually in Swagger
 
@@ -79,7 +79,6 @@ $env:QA_RUNNER = "bundled-demo"
 
 Remove any `QA_PLANNER=demo` entry from `.env` as well if you added one. The standard planner is always Nebius; there is no silent fallback when it fails.
 
-Use Swagger with your specification and rules, or run the interview script with `--live` to allow billable planning for the bundled fixture. Review output carefully. If questions remain, answer them through `/answers`, call `/revise`, inspect the new plan, and approve its current revision. Only the bundled runner's supported subset can execute.
 
 Each generation can make up to two model requests, with a 60-second timeout per call and SDK retries disabled. `/health` and `/docs` work without credentials; a live request with missing configuration returns **503**. To keep all execution disabled, remove `QA_RUNNER` and restart.
 
