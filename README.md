@@ -139,9 +139,6 @@ Provider tests mock model responses. The MVP integration test additionally execu
 | `docs/Interview_MVP.md` | Implementation decisions, verification, and interview discussion. |
 | `docs/milestones/` | Broader roadmap and remaining work. |
 
-## Interview explanation
-
-"I use Nemotron to propose structured API tests, validate those proposals with Pydantic, and require approval of the exact plan revision. A constrained interpreter executes the supported declarative checks against a bundled demo API in a separate process and reports actual evidence. I deliberately separated this local MVP from arbitrary generated-code execution and cloud deployment, which need stronger isolation and platform verification."
 
 ## License 
 Copyright (c) 2026 Ryan Pugh
