@@ -2,19 +2,22 @@
 
 Generate structured API test plans from an OpenAPI specification and business rules using **NVIDIA Nemotron through Nebius Token Factory**. Review the proposed tests, answer clarification questions, and approve a specific plan revision before execution.
 
-The application currently provides a **FastAPI backend with Swagger UI**. Live planning supports uploaded specifications; execution is limited to a bundled sample API and HTTP status assertions. React and cloud deployment are not implemented.
+The interview MVP includes a bounded local execution demo with real pass/fail evidence. It is a backend application: **Swagger UI is the interface; React and cloud deployment are not implemented yet.**
 
-## Requirements
+## What works
 
-- Standard Windows Python **3.13** and PowerShell.
-- A Nebius Token Factory API key and access to an NVIDIA Nemotron model for live planning.
-- No API key is required for the offline sample workflow.
+- OpenAPI JSON uploads with size and basic structure validation.
+- Live Nemotron planning, strict Pydantic output validation, and bounded regeneration attempts.
+- Temporary reviews, clarification answers, revision conflict detection, and explicit approval.
+- Approval-checked dispatch of the exact stored plan revision.
+- Opt-in bundled demo runner: separate-process requests against a trusted demo API, status assertions, and evidence reports.
+- Explicit offline fixture planning for repeatable rehearsals without API charges.
 
-Run all commands below from the repository root.
+**Scope:** the local runner only accepts `GET /health` and `GET /broken-health` against its bundled target. It never executes model-generated Python or connects to user-supplied hosts. A reported pass covers HTTP status assertions only, not natural-language expectations or response-body correctness. Unsupported cases are marked `unsupported`, not passed.
 
-## Install
+## Quick start: repeatable interview demo
 
-Create the virtual environment if it does not already exist:
+Use Windows PowerShell from the repository root. Install standard Windows Python **3.13**; avoid the unrelated MSYS2 interpreter. If the existing `.venv313` works, keep it.
 
 ```powershell
 py -3.13 -m venv backend/.venv313
@@ -98,31 +101,24 @@ The sample's `/broken-health` deliberately returns **503** even though its contr
 
 A pass covers only the evaluated HTTP status assertions. Natural-language expectations and response-body correctness are not evaluated. Unsupported cases are reported as `unsupported`, never passed.
 
-Stop the server with **Ctrl+C**. Reviews and results expire after one hour and disappear when the application restarts. Using `--reload` during development can reset that state whenever files change.
+Stop the server with **Ctrl+C**. Reviews and results expire after one hour and are lost on restart. Avoid `--reload` during the interview because saving files can discard temporary state.
 
-## Use live Nemotron planning
+### Do it manually in Swagger
 
-### 1. Configure Nebius
+1. POST `/upload`: choose `backend/demo/openapi.json` and enter exactly `All documented GET endpoints must return HTTP 200.`
+2. Copy `review_id`; GET `/reviews/{review_id}` and inspect the plan.
+3. POST `/reviews/{review_id}/execute` with `{"revision":1}` before approval: expect **409**.
+4. POST `/reviews/{review_id}/approve` with `{"revision":1,"approve":true}`.
+5. POST `/reviews/{review_id}/execute` with `{"revision":1}`. Copy `job_id`.
+6. GET `/executions/{job_id}` to inspect the evidence and summary.
 
-Copy the example configuration:
+Use the actual current revision if it differs from 1. In demo mode, only the supplied fixture and exact rule are accepted. Answer/revision flows are available with the live planner; the offline fixture has no clarification questions.
 
-```powershell
-Copy-Item backend/app/.env.example backend/app/.env
-```
+## Live Nebius / Nemotron planning
 
-If `.env` already exists, edit it instead of overwriting it. Supply:
+Copy `backend/app/.env.example` to `backend/app/.env` and fill in your Token Factory key, the API `base_url`, and exact NVIDIA Nemotron model ID from the selected model's API code example. The catalog browser URL is not the API URL. Never commit or print the key.
 
-```dotenv
-NEBIUS_API_KEY=your-token-factory-key
-NEBIUS_BASE_URL=the-api-base-url-from-your-models-code-example
-NEBIUS_MODEL=the-exact-nvidia-nemotron-model-id
-```
-
-Get the base URL and exact model ID from the selected model's API code example in Nebius Token Factory. The model catalog's browser URL is not the API base URL. Keep the key on the backend; never commit it or include it in requests to this application.
-
-### 2. Start in live mode
-
-Stop the existing server. In the server terminal:
+In the server terminal, remove offline mode and restart:
 
 ```powershell
 Remove-Item Env:QA_PLANNER -ErrorAction SilentlyContinue
@@ -130,77 +126,13 @@ $env:QA_RUNNER = "bundled-demo"
 .\backend\.venv313\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 ```
 
-Also remove `QA_PLANNER=demo` from `.env` if you added it there. **GET `/config`** should report `nebius-nemotron`. Live failures never trigger a silent switch to the offline planner.
+Remove any `QA_PLANNER=demo` entry from `.env` as well if you added one. The standard planner is always Nebius; there is no silent fallback when it fails.
 
-To disable execution entirely, remove `QA_RUNNER` from both the terminal environment and `.env`, then restart. Approved execution requests will return **503** while the runner is disabled.
+Use Swagger with your specification and rules, or run the interview script with `--live` to allow billable planning for the bundled fixture. Review output carefully. If questions remain, answer them through `/answers`, call `/revise`, inspect the new plan, and approve its current revision. Only the bundled runner's supported subset can execute.
 
-### 3. Upload your specification and rules
+Each generation can make up to two model requests, with a 60-second timeout per call and SDK retries disabled. `/health` and `/docs` work without credentials; a live request with missing configuration returns **503**. To keep all execution disabled, remove `QA_RUNNER` and restart.
 
-Use **POST `/upload`** with an OpenAPI 3.x JSON file and business rule. The upload limit is **1 MiB**. Basic checks require an OpenAPI version, nonblank `info.title` and `info.version`, and a `paths` object; this is not full OpenAPI validation. YAML uploads are not supported.
-
-Live planning can make up to two billable model calls per generation, with a 60-second timeout per call and SDK retries disabled. `/health` and `/docs` do not require credentials; live operations with missing configuration return **503**.
-
-### 4. Resolve clarification questions
-
-Retrieve the review and inspect its `questions`. If questions exist, submit answers through **POST `/reviews/{review_id}/answers`**:
-
-```json
-{
-  "revision": 1,
-  "answers": [
-    {
-      "question_id": "copy-an-actual-question-id-from-this-review",
-      "answer": "Your clarification of the requested behavior."
-    }
-  ]
-}
-```
-
-The `review_id` belongs in the URL. Each `question_id` must come from that review's questions list. Use the current revision, and do not submit answers when the questions list is empty.
-
-Saving answers increments the revision and clears approval. To incorporate them into a new plan, use **POST `/reviews/{review_id}/revise`** with the updated revision:
-
-```json
-{
-  "revision": 2
-}
-```
-
-Review the revised expectations and references. New questions receive new IDs. Repeat clarification as needed, then approve the current revision once no questions remain. Answered questions still block approval until they have been incorporated through revision.
-
-Live planning can analyze your own specification, but **the local runner cannot execute against your API**. It only supports the bundled target described below.
-
-## Execution scope and results
-
-The runner interprets approved plan data in a separate process. It accepts only `GET /health` and `GET /broken-health` against the trusted bundled sample application, using ASGI requests rather than an external network target.
-
-It rejects unsupported headers, request bodies, path/query parameters, setup instructions, unknown routes, missing expected status codes, and conflicting expected statuses without sending a request. It never evaluates model-generated Python or connects to user-supplied hosts.
-
-| Result | Meaning |
-| --- | --- |
-| `passed` | The observed HTTP status matched the evaluated status assertions. |
-| `api_defect` | The observed status differed from the expected status. |
-| `unsupported` | The case falls outside the runner's supported subset; no request was sent. |
-| Job status `runner_error` | The worker failed or timed out; no API defect is inferred. |
-
-Dispatch returns **202** after the bounded worker finishes. This is currently synchronous, not a background queue. A job status of `completed` means the checks finished, not that they all passed.
-
-## Troubleshooting
-
-| Response or symptom | What to check |
-| --- | --- |
-| 400 on upload | Valid JSON and the required OpenAPI fields. In offline mode, use the exact sample and rule. |
-| 400 when answering | Copy a question ID from the same review, not the review ID. Avoid duplicate question IDs. |
-| 404 on review/results | IDs may be incorrect, expired, or lost after a server restart. |
-| 409 | Read `detail`: the revision may be stale, approval missing, or questions unresolved. Retrieve the review again. |
-| 413 | The upload or execution plan exceeds a size/count limit. |
-| 422 | Check request JSON, required fields, and field types. Approval requires the boolean `true`. |
-| 429 on execution | Two workers are already running; retry later. |
-| 502 or 504 during planning | Provider request or output validation failed, or the model timed out. |
-| 503 | Check whether live credentials are configured, the runner is enabled, or temporary storage is full. |
-| Python cannot find a package | Install and run using `backend/.venv313/Scripts/python.exe`. |
-
-## API reference
+## API overview
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -243,14 +175,17 @@ Provider tests mock model responses and incur no API charges. The local executio
 | `backend/app/plan_models.py` | Strict proposed-plan contracts. |
 | `backend/app/reviews.py` | Temporary review, revision, and approval state. |
 | `backend/app/try_nemotron.py` | Nebius client and structured generation. |
-| `backend/app/execution.py` | Approval-checked dispatch. |
-| `backend/app/demo_runner.py` | Bounded local worker and result storage. |
-| `backend/app/demo_worker.py` | Trusted interpreter for supported checks. |
-| `backend/app/demo_target.py` | Bundled application under test. |
-| `backend/demo/openapi.json` | Sample API contract. |
-| `tests/` | Automated application and worker tests. |
-| `docs/milestones/` | Development roadmap and scope. |
-| `docs/Explanation_For_Milestone4/` | Review, revision, approval, and dispatch decisions. |
+| `backend/app/execution.py` | Approval-checked dispatch boundary. |
+| `backend/app/demo_runner.py`, `demo_worker.py`, `demo_target.py` | Bounded execution adapter, trusted interpreter, and test target. |
+| `backend/demo/openapi.json` | Deliberately small demo contract. |
+| `backend/demo_interview.py` | Interactive HTTP demonstration. |
+| `tests/` | Validation, provider, review, approval, dispatch and demo tests. |
+| `docs/Interview_MVP.md` | Implementation decisions, verification, and interview discussion. |
+| `docs/milestones/` | Broader roadmap and remaining work. |
+
+## Interview explanation
+
+"I use Nemotron to propose structured API tests, validate those proposals with Pydantic, and require approval of the exact plan revision. A constrained interpreter executes the supported declarative checks against a bundled demo API in a separate process and reports actual evidence. I deliberately separated this local MVP from arbitrary generated-code execution and cloud deployment, which need stronger isolation and platform verification."
 
 ## License 
 Copyright (c) 2026 Ryan Pugh
