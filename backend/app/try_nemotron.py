@@ -13,12 +13,32 @@ class InvalidPlanError(ValueError):
     """The provider did not return a valid plan within the attempt limit."""
 
 load_dotenv(Path(__file__).with_name(".env"))
-client = OpenAI(
-    base_url= os.environ["NEBIUS_BASE_URL"],
-    api_key=os.environ["NEBIUS_API_KEY"],
-    timeout=60.0,
-    max_retries=0,
-)
+
+
+class ProviderConfigurationError(RuntimeError):
+    pass
+
+
+class LazyClient:
+    """Start health/docs/offline mode without credentials; initialize only on use."""
+    def __init__(self):
+        self._client = None
+        self._configuration = None
+
+    def __getattr__(self, name):
+        configuration = tuple(os.getenv(key) for key in (
+            "NEBIUS_BASE_URL", "NEBIUS_API_KEY", "NEBIUS_MODEL",
+        ))
+        if not all(configuration):
+            raise ProviderConfigurationError("Configure NEBIUS_BASE_URL, NEBIUS_API_KEY and NEBIUS_MODEL.")
+        if configuration != self._configuration:
+            self._client = OpenAI(base_url=configuration[0], api_key=configuration[1],
+                                  timeout=60.0, max_retries=0)
+            self._configuration = configuration
+        return getattr(self._client, name)
+
+
+client = LazyClient()
 
 def analyze_rule(rule: str) -> str:
     response = client.chat.completions.create(
