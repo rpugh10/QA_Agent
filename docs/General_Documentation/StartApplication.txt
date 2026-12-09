@@ -1,0 +1,48 @@
+﻿Start QA Agent — PowerShell, repository root
+
+Full usage guide:
+  docs/General_Documentation/Using_The_Application.md
+
+Configure backend/app/.env first. Use .env.example as a template without overwriting
+existing secrets. Set Nebius credentials/model, QA_RUNNER=http, authorized QA_TARGETS,
+and a strong QA_ACCESS_TOKEN. Optional target credentials use QA_TARGET_AUTH.
+
+DOCKER (Docker Desktop Linux engine must be running)
+
+  docker version
+  docker compose up --build -d
+  docker compose ps
+
+If docker is not on PATH and using the per-user Docker Desktop installation:
+  $env:Path += ";$env:LOCALAPPDATA\Programs\DockerDesktop\resources\bin"
+
+Application: http://127.0.0.1:8000
+Swagger:     http://127.0.0.1:8000/docs
+
+Logs:                    docker compose logs -f qa-agent
+Stop:                    docker compose down
+Apply changed .env:      docker compose up -d --force-recreate
+Rebuild changed source:  docker compose up --build -d
+
+Ctrl+C exits the logs without stopping the container. Stop any existing Python server
+using port 8000 before starting Compose.
+
+WITHOUT DOCKER
+
+  .\backend\.venv313\Scripts\python.exe -m pip install -r requirements.txt
+  npm.cmd --prefix frontend ci
+  npm.cmd --prefix frontend run build
+  .\backend\.venv313\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+
+For frontend development, run npm.cmd --prefix frontend run dev in another terminal
+and open http://127.0.0.1:5173. Its proxy targets the backend on port 8000.
+
+WORKFLOW
+
+Connect using QA_ACCESS_TOKEN (not the Nebius key).
+Upload specification + rules -> review -> answer/revise if needed -> select authorized
+target -> confirm and approve current revision -> execute -> inspect/download evidence.
+
+Reviews/results expire after one hour and disappear on backend restart. Use one backend
+process. Run writes only against authorized test environments; interrupted cleanup can
+require a manual reset. Docker installation alone does not verify the image has built.
