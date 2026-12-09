@@ -52,6 +52,7 @@ class PlanReview(PlanModel):
     questions: list[ReviewQuestion]
     approved_revision: int | None = None
     clarification_history: list[ReviewQuestion] = Field(default_factory=list)
+    target_id: str | None = None
 
 
 class ReviewStore:
@@ -157,14 +158,27 @@ class ReviewStore:
             return review.model_copy(deep=True)
 
     def require_approved(self, review_id: str, revision: int) -> TestPlan:
-        """Future runner must obtain this snapshot immediately before dispatch."""
+        return self.approved_snapshot(review_id, revision).plan
+
+    def approved_snapshot(self, review_id: str, revision: int) -> PlanReview:
         with self._lock:
             self._cleanup()
             review = self._get(review_id)
             if revision != review.revision or review.approved_revision != review.revision:
                 raise HTTPException(409, "Explicit approval of the current plan is required before execution.")
             self._check_ready(review)
-            return review.plan.model_copy(deep=True)
+            return review.model_copy(deep=True)
+
+    def select_target(self, review_id: str, revision: int, target_id: str):
+        with self._lock:
+            self._cleanup()
+            review = self._get(review_id)
+            if review.revision != revision:
+                raise HTTPException(409, "Review changed. Refresh before changing the target.")
+            review.target_id = target_id
+            review.revision += 1
+            review.approved_revision = None
+            return review.model_copy(deep=True)
 
     def replace_plan(self, review_id: str, revision: int, plan: TestPlan) -> PlanReview:
         # Revalidate at the storage boundary, even for an already constructed model.
