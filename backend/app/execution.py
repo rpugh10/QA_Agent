@@ -12,6 +12,7 @@ class ApprovedJob(PlanModel):
     review_id: str
     revision: int
     plan: TestPlan
+    target_id: str | None = None
 
 
 class DispatchReceipt(PlanModel):
@@ -34,5 +35,5 @@ class DisabledRunner:
 
 def dispatch_approved(store: ReviewStore, runner: Runner, review_id: str, revision: int):
     # The runner sees only the snapshot checked by the server, never client plan data.
-    plan = store.require_approved(review_id, revision)
-    return runner.submit(ApprovedJob(review_id=review_id, revision=revision, plan=plan))
+    snapshot = store.approved_snapshot(review_id, revision)
+    return runner.submit(ApprovedJob(review_id=review_id, revision=revision, plan=snapshot.plan, target_id=snapshot.target_id))
