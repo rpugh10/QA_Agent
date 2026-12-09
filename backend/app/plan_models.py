@@ -15,12 +15,19 @@ class PlanModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class JsonAssertion(PlanModel):
+    pointer: str = Field(pattern=r"^(|/.*)$", max_length=500)
+    operator: Literal["equals", "exists", "not_exists"] = "equals"
+    value: JsonValue = None
+
+
 class ExpectedBehavior(PlanModel):
     description: NonBlank
     requirement_reference: NonBlank = Field(
         description="Location in the supplied specification or business rules supporting this expectation."
     )
     status_code: int | None = Field(default=None, ge=100, le=599)
+    json_assertions: list[JsonAssertion] = Field(default_factory=list, max_length=50)
 
 
 class SetupRequirement(PlanModel):
@@ -48,6 +55,11 @@ class PlannedRequest(PlanModel):
     body: JsonValue = None
 
 
+class HttpStep(PlanModel):
+    request: PlannedRequest
+    expected_behavior: list[ExpectedBehavior] = Field(min_length=1)
+
+
 class TestCase(PlanModel):
     name: NonBlank
     requirement_references: list[NonBlank] = Field(min_length=1)
@@ -55,6 +67,9 @@ class TestCase(PlanModel):
     setup_requirements: list[SetupRequirement]
     expected_behavior: list[ExpectedBehavior]
     clarification_questions: list[ClarificationQuestion]
+    setup_steps: list[HttpStep] = Field(default_factory=list, max_length=10)
+    verification_steps: list[HttpStep] = Field(default_factory=list, max_length=10)
+    cleanup_steps: list[HttpStep] = Field(default_factory=list, max_length=10)
 
     @model_validator(mode="after")
     def require_expectation_or_clarification(self):
