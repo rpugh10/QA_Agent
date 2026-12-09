@@ -1,5 +1,6 @@
-
-from fastapi import FastAPI
+﻿
+from fastapi import FastAPI, Depends
+from fastapi.security import HTTPBearer
 
 from pydantic import BaseModel, Field
 
@@ -9,6 +10,10 @@ from fastapi import File, Form, UploadFile
 from fastapi.concurrency import run_in_threadpool
 import json
 import os
+import secrets
+from pathlib import Path
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from app.try_nemotron import analyze_rule
 from app.try_nemotron import analyze_specification
@@ -16,13 +21,28 @@ from app.try_nemotron import InvalidPlanError
 from app.plan_models import TestPlan
 from app.reviews import AnswerSubmission, ApprovalRequest, PlanReview, ReviewStore, RevisionRequest
 from app.execution import DisabledRunner, DispatchReceipt, dispatch_approved
-from app.demo_runner import BundledDemoRunner, DemoResult
-from app.demo_planner import plan_demo
 from app.try_nemotron import ProviderConfigurationError
+from app.http_runner import HttpRunner, ExecutionReport
+from app.targets import configured_targets
 
-app = FastAPI(title="QA Agent", description="Generate, review, approve and evaluate API test plans. Local demo execution is opt-in.")
+app = FastAPI(title="QA Agent", description="Generate, review, approve and execute declarative API test plans using Nemotron through Nebius.",
+              dependencies=[Depends(HTTPBearer(auto_error=False))])
 app.state.review_store = ReviewStore()
-app.state.runner = BundledDemoRunner() if os.getenv("QA_RUNNER") == "bundled-demo" else DisabledRunner()
+app.state.runner = HttpRunner() if os.getenv("QA_RUNNER") == "http" else DisabledRunner()
+
+
+@app.middleware("http")
+async def protect_api(request, call_next):
+    token = os.getenv("QA_ACCESS_TOKEN")
+    protected = request.url.path.startswith(("/upload", "/rule", "/reviews", "/executions", "/targets", "/config"))
+    if token and protected and not secrets.compare_digest(request.headers.get("authorization", ""), "Bearer " + token):
+        return JSONResponse(status_code=401, content={"detail": "A valid application access token is required."})
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if protected:
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/health")
@@ -32,12 +52,34 @@ def health():
 
 @app.get("/config")
 def public_configuration():
-    return {"planner": "offline-demo" if os.getenv("QA_PLANNER") == "demo" else "nebius-nemotron",
-            "runner": "bundled-demo" if isinstance(app.state.runner, BundledDemoRunner) else "disabled",
-            "execution_scope": "Bundled read-only demo routes; HTTP status checks only."}
+    return {"planner": "nebius-nemotron", "runner": "http" if isinstance(app.state.runner, HttpRunner) else "disabled",
+            "execution_scope": "Administrator-authorized origins; declarative HTTP assertions; trusted worker only."}
+
+
+@app.get("/targets")
+def targets():
+    try:
+        return [{"id": key, "origin": value} for key, value in configured_targets().items()]
+    except ValueError as exc:
+        raise HTTPException(503, "Administrator target configuration is invalid.") from exc
+
+
+class TargetSelection(RevisionRequest):
+    target_id: str = Field(min_length=1, max_length=100)
+
+
+@app.post("/reviews/{review_id}/target", response_model=PlanReview)
+def select_target(review_id: str, submission: TargetSelection):
+    try:
+        allowed = configured_targets()
+    except ValueError as exc:
+        raise HTTPException(503, "Administrator target configuration is invalid.") from exc
+    if submission.target_id not in allowed:
+        raise HTTPException(400, "Target is not in the administrator allowlist.")
+    return app.state.review_store.select_target(review_id, submission.revision, submission.target_id)
 
 class BusinessRuleEndpoint(BaseModel):
-    rule: str = Field(min_length=1)
+    rule: str = Field(min_length=1, max_length=10000)
 
 @app.post("/rule")
 def create_rule(item: BusinessRuleEndpoint):
@@ -63,7 +105,9 @@ class UploadResponse(BaseModel):
 
 
 @app.post("/upload", response_model=UploadResponse)
-async def upload_file(file: UploadFile = File(...), rule: str = Form(..., min_length=1)):
+async def upload_file(file: UploadFile = File(...), rule: str = Form(..., min_length=1, max_length=10000)):
+    if not rule.strip():
+        raise HTTPException(422, "Business rules must contain non-whitespace text.")
     content = await file.read(1024 * 1024 + 1)  # Read up to 1 MiB + 1 byte
     if len(content) > 1024 * 1024:
         raise HTTPException(status_code=413, detail="File size exceeds 1 MiB limit.")
@@ -72,7 +116,7 @@ async def upload_file(file: UploadFile = File(...), rule: str = Form(..., min_le
     
     try:
         specification = json.loads(content)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise HTTPException(status_code=400, detail="Uploaded file is not a valid JSON.") from exc
     if not isinstance(specification, dict):
         raise HTTPException(status_code=400,detail="The specification must be a JSON object."
@@ -99,10 +143,7 @@ async def upload_file(file: UploadFile = File(...), rule: str = Form(..., min_le
         raise HTTPException(status_code=400, detail="The specification's 'paths' must be a JSON object.")
 
     try:
-        if os.getenv("QA_PLANNER") == "demo":
-            plan = plan_demo(specification, rule)
-        else:
-            plan = await run_in_threadpool(analyze_specification, specification, rule)
+        plan = await run_in_threadpool(analyze_specification, specification, rule)
     except ProviderConfigurationError as exc:
         raise HTTPException(503, "Nebius is not configured. See README setup instructions.") from exc
     except InvalidPlanError as exc:
@@ -123,7 +164,7 @@ async def upload_file(file: UploadFile = File(...), rule: str = Form(..., min_le
     review = app.state.review_store.create(plan, rule, specification)
     return {"filename": file.filename, "size_bytes": len(content), "rule": rule,
             "plan": plan, "review_id": review.review_id,
-            "planner": "offline-demo" if os.getenv("QA_PLANNER") == "demo" else "nebius-nemotron"}
+            "planner": "nebius-nemotron"}
 
 
 @app.get("/reviews/{review_id}", response_model=PlanReview)
@@ -146,8 +187,6 @@ def revise_plan(review_id: str, submission: RevisionRequest):
                            review.clarification_history + review.questions],
     }
     try:
-        if os.getenv("QA_PLANNER") == "demo":
-            raise HTTPException(409, "Offline fixture planning does not perform model revisions. Use live Nebius mode.")
         plan = analyze_specification(specification, review.rule, review_context=context)
     except ProviderConfigurationError as exc:
         raise HTTPException(503, "Nebius is not configured. See README setup instructions.") from exc
@@ -172,13 +211,27 @@ def execute_plan(review_id: str, submission: RevisionRequest):
     return dispatch_approved(app.state.review_store, app.state.runner, review_id, submission.revision)
 
 
-@app.get("/executions/{job_id}", response_model=DemoResult)
+@app.get("/executions/{job_id}", response_model=ExecutionReport)
 def execution_result(job_id: str):
-    if not isinstance(app.state.runner, BundledDemoRunner):
-        raise HTTPException(404, "Demo execution results are unavailable while the runner is disabled.")
+    if not isinstance(app.state.runner, HttpRunner):
+        raise HTTPException(404, "Execution results are unavailable while the runner is disabled.")
     return app.state.runner.get(job_id)
 
 
+@app.get("/executions/{job_id}/artifact")
+def execution_artifact(job_id: str):
+    if not isinstance(app.state.runner, HttpRunner):
+        raise HTTPException(404, "Execution artifact not found.")
+    return Response(app.state.runner.artifact(job_id), media_type="application/json",
+                    headers={"Content-Disposition": 'attachment; filename="approved-test-plan.json"'})
 
 
-
+# Production serves the built React app from the same origin; API routes take precedence.
+if os.getenv("QA_CORS_ORIGINS"):
+    from fastapi.middleware.cors import CORSMiddleware
+    app.add_middleware(CORSMiddleware,
+        allow_origins=[origin.strip() for origin in os.environ["QA_CORS_ORIGINS"].split(",") if origin.strip()],
+        allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
+frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if frontend_dist.is_dir():
+    app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")
