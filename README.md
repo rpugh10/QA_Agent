@@ -1,256 +1,196 @@
-# QA Agent
+﻿# QA Agent
 
-Generate structured API test plans from an OpenAPI specification and business rules using **NVIDIA Nemotron through Nebius Token Factory**. Review the proposed tests, answer clarification questions, and approve a specific plan revision before execution.
+Turn an OpenAPI specification and business rules into a structured test plan using **NVIDIA Nemotron through Nebius Token Factory**. Review the proposal, resolve questions, choose an authorized API target, approve the exact revision, and execute declarative HTTP tests with traceable evidence.
 
-The application currently provides a **FastAPI backend with Swagger UI**. Live planning supports uploaded specifications; execution is limited to a bundled sample API and HTTP status assertions. React and cloud deployment are not implemented.
+The standalone application includes a **React workspace**, **FastAPI backend**, and a **bounded trusted test interpreter**. It does not execute arbitrary model-generated Python. Hackathon eligibility is unverified; this release targets standalone use.
 
 ## Requirements
 
-- Standard Windows Python **3.13** and PowerShell.
-- A Nebius Token Factory API key and access to an NVIDIA Nemotron model for live planning.
-- No API key is required for the offline sample workflow.
+- Standard Python **3.13** and Node.js **24** for local development.
+- A Nebius Token Factory key and access to an NVIDIA Nemotron model.
+- An API you are authorized to test. Use a disposable test environment for writes.
+- Alternatively, Docker with Compose for the packaged deployment.
 
-Run all commands below from the repository root.
+Commands below use Windows PowerShell from the repository root. Existing `.venv313` environments can be reused.
 
-## Install
-
-Create the virtual environment if it does not already exist:
+## Local setup
 
 ```powershell
+# Create only if the environment does not already exist:
 py -3.13 -m venv backend/.venv313
-```
-
-Install dependencies using that environment:
-
-```powershell
 .\backend\.venv313\Scripts\python.exe -m pip install -r requirements.txt
+npm.cmd --prefix frontend ci
 ```
 
-These commands use the environment directly; activation is optional.
-
-## Try the application without an API key
-
-### 1. Start the server
-
-```powershell
-$env:QA_PLANNER = "demo"
-$env:QA_RUNNER = "bundled-demo"
-.\backend\.venv313\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
-```
-
-Open **[Swagger UI](http://127.0.0.1:8000/docs)**. Each endpoint has a **Try it out** button. Use **GET `/config`** to confirm that the planner is `offline-demo` and the runner is `bundled-demo`.
-
-Offline planning uses a deterministic sample plan, not a model call. It accepts only the supplied sample specification and exact business rule below.
-
-### 2. Upload the sample
-
-Expand **POST `/upload`**, click **Try it out**, and enter:
-
-| Field | Value |
-| --- | --- |
-| `file` | Choose `backend/demo/openapi.json`. |
-| `rule` | `All documented GET endpoints must return HTTP 200.` |
-
-Click **Execute**. The response contains a `review_id`, the structured `plan`, and the planner mode.
-
-### 3. Review the plan
-
-Copy `review_id` into **GET `/reviews/{review_id}`**. Inspect the cases, expected behavior, supporting requirement references, and current `revision`.
-
-The sample proposes two checks: `GET /health` and `GET /broken-health`, both expecting HTTP 200. Its questions list is empty, so no clarification is needed.
-
-### 4. Approve the current revision
-
-Use **POST `/reviews/{review_id}/approve`** with the same review ID and this request body:
-
-```json
-{
-  "revision": 1,
-  "approve": true
-}
-```
-
-Use the actual current revision if it differs from `1`. Successful approval sets `approved_revision` to that revision. Trying to execute before approval returns **409**.
-
-### 5. Execute the approved checks
-
-Use **POST `/reviews/{review_id}/execute`**:
-
-```json
-{
-  "revision": 1
-}
-```
-
-Copy `job_id` from the receipt. Then use **GET `/executions/{job_id}`** to retrieve the results.
-
-Expected summary for the unchanged sample:
-
-```json
-{
-  "passed": 1,
-  "api_defect": 1,
-  "unsupported": 0
-}
-```
-
-The sample's `/broken-health` deliberately returns **503** even though its contract requires **200**. Its failed assertion demonstrates defect detection. The results include each request, expected status, actual status, and response body.
-
-A pass covers only the evaluated HTTP status assertions. Natural-language expectations and response-body correctness are not evaluated. Unsupported cases are reported as `unsupported`, never passed.
-
-Stop the server with **Ctrl+C**. Reviews and results expire after one hour and disappear when the application restarts. Using `--reload` during development can reset that state whenever files change.
-
-## Use live Nemotron planning
-
-### 1. Configure Nebius
-
-Copy the example configuration:
-
-```powershell
-Copy-Item backend/app/.env.example backend/app/.env
-```
-
-If `.env` already exists, edit it instead of overwriting it. Supply:
+Copy `backend/app/.env.example` to `backend/app/.env` if it does not already exist. Configure:
 
 ```dotenv
 NEBIUS_API_KEY=your-token-factory-key
-NEBIUS_BASE_URL=the-api-base-url-from-your-models-code-example
+NEBIUS_BASE_URL=the-inference-base-url-from-the-selected-models-code-example
 NEBIUS_MODEL=the-exact-nvidia-nemotron-model-id
+QA_RUNNER=http
+QA_TARGETS={"staging":"https://your-authorized-api.example"}
+QA_ALLOW_PRIVATE_TARGETS=0
+QA_ACCESS_TOKEN=your-long-random-application-access-token
 ```
 
-Get the base URL and exact model ID from the selected model's API code example in Nebius Token Factory. The model catalog's browser URL is not the API base URL. Keep the key on the backend; never commit it or include it in requests to this application.
+Use the model's API example in Nebius Token Factory to obtain the base URL and exact model ID. The catalog webpage is not the API URL. There is no offline model replacement or silent provider fallback.
 
-### 2. Start in live mode
+`QA_ACCESS_TOKEN` protects the application's API. It is different from the Nebius key. Enter only the application token in the frontend. Keep both secrets out of Git. Generate a random application token locally with `python -c "import secrets; print(secrets.token_urlsafe(32))"` using your intended interpreter.
 
-Stop the existing server. In the server terminal:
+`QA_TARGETS` is an administrator-managed object mapping target IDs to **origins**, with no paths, credentials, query strings or fragments. The browser can select an ID but cannot supply an arbitrary destination. For a private or loopback test API, explicitly set `QA_ALLOW_PRIVATE_TARGETS=1`. Link-local, multicast, unspecified and several known metadata addresses are always rejected. Configure only systems you are authorized to test. Optional credentials use QA_TARGET_AUTH={"staging":{"Authorization":"Bearer your-test-token"}} in the backend environment. Never place target credentials in model-visible rules or plan headers.
+
+### Start the backend and frontend
+
+Terminal 1:
 
 ```powershell
-Remove-Item Env:QA_PLANNER -ErrorAction SilentlyContinue
-$env:QA_RUNNER = "bundled-demo"
 .\backend\.venv313\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 ```
 
-Also remove `QA_PLANNER=demo` from `.env` if you added it there. **GET `/config`** should report `nebius-nemotron`. Live failures never trigger a silent switch to the offline planner.
+Terminal 2:
 
-To disable execution entirely, remove `QA_RUNNER` from both the terminal environment and `.env`, then restart. Approved execution requests will return **503** while the runner is disabled.
+```powershell
+npm.cmd --prefix frontend run dev
+```
 
-### 3. Upload your specification and rules
+Open **http://127.0.0.1:5173**. The Vite proxy forwards API calls to port 8000. Swagger remains available at **http://127.0.0.1:8000/docs**; use its Authorize button with the application token if configured.
 
-Use **POST `/upload`** with an OpenAPI 3.x JSON file and business rule. The upload limit is **1 MiB**. Basic checks require an OpenAPI version, nonblank `info.title` and `info.version`, and a `paths` object; this is not full OpenAPI validation. YAML uploads are not supported.
+For a single production-style local server, build the frontend first:
 
-Live planning can make up to two billable model calls per generation, with a 60-second timeout per call and SDK retries disabled. `/health` and `/docs` do not require credentials; live operations with missing configuration return **503**.
+```powershell
+npm.cmd --prefix frontend run build
+.\backend\.venv313\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+```
 
-### 4. Resolve clarification questions
+The built React app is then served at **http://127.0.0.1:8000**. Start the backend after the build so it finds the static files. Use one backend worker: temporary state is not shared across processes. Saving code with `--reload` can erase reviews and results.
 
-Retrieve the review and inspect its `questions`. If questions exist, submit answers through **POST `/reviews/{review_id}/answers`**:
+## Using the workspace
+
+1. **Connect.** Enter the application access token if configured. It stays in page memory rather than browser storage.
+2. **Specify.** Upload OpenAPI 3.x JSON, up to 1 MiB, and enter your business rules. Generation uses live Nebius inference and may make up to two billable model requests.
+3. **Review.** Inspect proposed requests, executable assertions, requirement references and setup/cleanup steps. Pydantic checks structure, not the truth of model reasoning.
+4. **Clarify.** Answer questions, save, and request revision. Review the regenerated plan; unresolved questions block approval.
+5. **Choose a target.** Select an administrator-configured environment. Changing the target increments the revision and invalidates any approval.
+6. **Approve.** Confirm you reviewed the current revision and have permission to execute its requests. Writes can change target data.
+7. **Execute.** The server checks approval and passes the exact approved plan and target to the worker.
+8. **Inspect evidence.** Read per-phase assertions and outcomes. Download the evidence JSON and approved declarative test artifact.
+
+To resume a review, enter its ID in the workspace. Review and execution IDs expire after one hour and are lost on backend restart.
+
+## What the tests can express
+
+Each expectation can contain an HTTP `status_code` and/or JSON-pointer assertions:
 
 ```json
 {
-  "revision": 1,
-  "answers": [
-    {
-      "question_id": "copy-an-actual-question-id-from-this-review",
-      "answer": "Your clarification of the requested behavior."
-    }
+  "description": "The inventory item is active",
+  "requirement_reference": "Supplied inventory rule",
+  "status_code": 200,
+  "json_assertions": [
+    {"pointer": "/active", "operator": "equals", "value": true},
+    {"pointer": "/id", "operator": "exists"}
   ]
 }
 ```
 
-The `review_id` belongs in the URL. Each `question_id` must come from that review's questions list. Use the current revision, and do not submit answers when the questions list is empty.
+Supported operators are `equals`, `exists` and `not_exists`. An empty pointer selects the whole JSON document. Standard JSON-pointer escaping uses `~1` for `/` and `~0` for `~`. Invalid/non-JSON responses fail JSON assertions, including absence assertions. Boolean values are distinct from numbers.
 
-Saving answers increments the revision and clears approval. To incorporate them into a new plan, use **POST `/reviews/{review_id}/revise`** with the updated revision:
+Cases can declare `setup_steps`, `verification_steps` and `cleanup_steps`. Each step contains a request and expected behavior. Verification requests can check state after a write. Prose-only setup requirements without executable steps produce `setup_required`; the runner does not invent fixtures. Cleanup runs in a `finally` phase, but forced termination may prevent it. Review the evidence and reset target state manually after timeouts or infrastructure failures.
 
-```json
-{
-  "revision": 2
-}
-```
+The executable artifact is structured JSON interpreted by trusted codeâ€”not a generated Python program. Natural-language descriptions and arbitrary business logic are not executed. Unknown expectations need clarification or are reported as unsupported.
 
-Review the revised expectations and references. New questions receive new IDs. Repeat clarification as needed, then approve the current revision once no questions remain. Answered questions still block approval until they have been incorporated through revision.
+## Execution boundaries
 
-Live planning can analyze your own specification, but **the local runner cannot execute against your API**. It only supports the bundled target described below.
+- Only configured HTTP(S) origins can be selected. DNS addresses are validated and TCP connections are pinned; HTTPS still verifies the original hostname.
+- Redirects are never followed. Requests cannot override Host or supply arbitrary headers; only Accept and Content-Type are supported. For authenticated targets, configure QA_TARGET_AUTH with per-target Authorization or X-API-Key headers. These are injected only by the backend, sent only to the selected pinned origin, and omitted from model input, reports and artifacts.
+- Supported methods: GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS. TRACE is not executed.
+- The worker is a fixed trusted script launched without a shell or provider credentials, using Python isolated mode. No `eval`, model imports or generated source are accepted.
+- Limits: 20 cases, 50 total HTTP steps, 200 KB serialized plan, two active workers, 5-second socket timeout, 60-second worker deadline, and 64 KiB response parsing per request.
+- Unix workers also apply CPU/address-space/core-dump limits. Windows does not apply these Unix resource controls. A subprocess is not an OS security sandbox for arbitrary code.
+- Worker output above 1 MiB is rejected after capture. Result count is capped at 100 with lazy one-hour expiry; this is not a streaming output cap or persistent database.
+- Submission is idempotent for the same review revision and target: repeated calls return the existing job receipt rather than replaying writes. To rerun, create and approve a new revision/review.
 
-## Execution scope and results
+Execution is synchronous inside a backend worker thread. A 202 receipt is returned after this adapter finishes; a duplicate submission can observe a still-running existing job. Inspect the result status. Changes after handoff do not cancel a previously approved snapshot.
 
-The runner interprets approved plan data in a separate process. It accepts only `GET /health` and `GET /broken-health` against the trusted bundled sample application, using ASGI requests rather than an external network target.
+## Understanding outcomes
 
-It rejects unsupported headers, request bodies, path/query parameters, setup instructions, unknown routes, missing expected status codes, and conflicting expected statuses without sending a request. It never evaluates model-generated Python or connects to user-supplied hosts.
-
-| Result | Meaning |
+| Outcome | Meaning |
 | --- | --- |
-| `passed` | The observed HTTP status matched the evaluated status assertions. |
-| `api_defect` | The observed status differed from the expected status. |
-| `unsupported` | The case falls outside the runner's supported subset; no request was sent. |
-| Job status `runner_error` | The worker failed or timed out; no API defect is inferred. |
+| `passed` | All declared executable checks in the case succeeded. Prose is not independently verified. |
+| `api_defect` | An actual response violated a declared executable expectation. |
+| `unsupported` | Request or assertion is outside the supported subset; no request was made for that step. |
+| `blocked` | A redirect was refused. |
+| `setup_required` / `setup_error` | Missing executable fixtures or a failed prerequisite. |
+| `cleanup_error` | Cleanup failed; manual reset may be required. |
+| `connection_error` / `execution_error` | Request infrastructure or response-size failure; not automatically an API defect. |
+| Job status `runner_error` | Worker failed or exceeded its deadline; no passing evidence is invented. |
 
-Dispatch returns **202** after the bounded worker finishes. This is currently synchronous, not a background queue. A job status of `completed` means the checks finished, not that they all passed.
-
-## Troubleshooting
-
-| Response or symptom | What to check |
-| --- | --- |
-| 400 on upload | Valid JSON and the required OpenAPI fields. In offline mode, use the exact sample and rule. |
-| 400 when answering | Copy a question ID from the same review, not the review ID. Avoid duplicate question IDs. |
-| 404 on review/results | IDs may be incorrect, expired, or lost after a server restart. |
-| 409 | Read `detail`: the revision may be stale, approval missing, or questions unresolved. Retrieve the review again. |
-| 413 | The upload or execution plan exceeds a size/count limit. |
-| 422 | Check request JSON, required fields, and field types. Approval requires the boolean `true`. |
-| 429 on execution | Two workers are already running; retry later. |
-| 502 or 504 during planning | Provider request or output validation failed, or the model timed out. |
-| 503 | Check whether live credentials are configured, the runner is enabled, or temporary storage is full. |
-| Python cannot find a package | Install and run using `backend/.venv313/Scripts/python.exe`. |
+Reports retain requirement references, request metadata, phases, expected/actual statuses and assertion results. Raw response bodies, request bodies, query values, headers and JSON assertion values are omitted from evidence to reduce sensitive-data exposure. The downloadable approved artifact contains the submitted request data; protect it accordingly. Do not place secrets in rules or source references.
 
 ## API reference
 
 | Endpoint | Purpose |
 | --- | --- |
-| GET `/health` | Backend health check. |
-| GET `/config` | Public planner mode and execution scope; no credentials. |
+| GET `/health` | Public backend health. |
+| GET `/config` | Planner and runner scope. |
+| GET `/targets` | Configured target IDs and origins. |
 | POST `/upload` | Validate a specification and generate a plan. |
-| POST `/rule` | Standalone business-rule analysis using the live provider. |
-| GET `/reviews/{review_id}` | Read the plan, revision, questions, and approval. |
-| POST `/reviews/{review_id}/answers` | Save clarification answers and invalidate approval. |
-| POST `/reviews/{review_id}/revise` | Generate a validated revision and invalidate approval. |
-| POST `/reviews/{review_id}/approve` | Approve the current revision when no questions remain. |
-| POST `/reviews/{review_id}/execute` | Check approval and dispatch the exact plan snapshot. |
-| GET `/executions/{job_id}` | Read bundled-runner results and evidence. |
+| POST `/rule` | Standalone business-rule analysis. |
+| GET `/reviews/{id}` | Retrieve plan, questions, target and approval state. |
+| POST `/reviews/{id}/answers` | Save clarification answers at the current revision. |
+| POST `/reviews/{id}/revise` | Generate and validate a revised plan. |
+| POST `/reviews/{id}/target` | Select an allowlisted target; invalidates approval. |
+| POST `/reviews/{id}/approve` | Explicitly approve the exact current revision. |
+| POST `/reviews/{id}/execute` | Dispatch an approved snapshot. |
+| GET `/executions/{id}` | Retrieve actual execution evidence. |
+| GET `/executions/{id}/artifact` | Download the approved declarative tests. |
 
-## Limits and deployment status
+Review operations require the current `revision`. Approval requires `{"revision":3,"approve":true}` with your actual revision. Target selection uses `{"revision":2,"target_id":"staging"}`. Answer submission uses actual question IDs, not the review ID. See Swagger for complete schemas.
 
-- **Input:** 1 MiB uploads; at most 20 cases and 256 KiB per execution plan.
-- **Workers:** two concurrent processes, a 15-second timeout, and 1 MiB accepted output. The output limit is checked after capture.
-- **Storage:** up to 100 reviews and 100 result records with one-hour expiry and lazy cleanup.
-- **State:** in memory within one backend process. No persistent history, database, or multi-worker shared storage.
-- **Access:** no authentication or ownership checks. Review IDs are not authentication; bind locally and do not expose the application as a shared service.
-- **Isolation:** the subprocess is not an OS security sandbox and has no hard memory/CPU quota. It runs only trusted interpreter and target code.
-- **Future work:** arbitrary authorized API targets, stronger isolation, generated test programs, React, and cloud deployment.
+## Deployment
 
-Do not submit secrets in specifications, rules, plans, or answers. Hackathon execution-platform eligibility remains unverified.
+After configuring `.env`, on a Docker host:
 
-## Run the tests
+```powershell
+docker compose up --build -d
+```
+
+Compose binds to localhost, runs as non-root, drops capabilities, disallows privilege escalation, uses a read-only filesystem and bounded temporary space, and limits container memory, CPU and processes. Credentials enter through environment variables and are excluded from the image. Use an HTTPS reverse proxy, set a strong application token and configure authorized target egress before exposing a hosted service. A remote host needs its own `.env`; the repository does not contain secrets.
+
+The GitHub Actions workflow tests Windows/Ubuntu on Python 3.12/3.13, tests and builds React, and publishes a GHCR image on successful main-branch pushes. Image publication is not automatic deployment to your server. No cloud account or host was supplied, so hosted deployment is not verified. Docker is not installed on the development machine used for this change; the image build must be validated on a Docker host or in CI.
+
+This is a single trusted workspace protected by an optional shared application token, not a multi-tenant account system. Configure the token before any non-local exposure. Multi-user ownership, shared state and durable storage remain outside this standalone release. One process and one-hour temporary state are intentional.
+
+For a frontend on a separate origin, build with `VITE_API_URL` and explicitly configure `QA_CORS_ORIGINS` on the backend. The normal production build and Vite proxy use one origin and need no CORS exceptions.
+
+## Verification
 
 ```powershell
 .\backend\.venv313\Scripts\python.exe -m pytest tests/ -q
+npm.cmd --prefix frontend test
+npm.cmd --prefix frontend run build
 ```
 
-Provider tests mock model responses and incur no API charges. The local execution integration test starts a real worker subprocess and verifies actual passing and failing status assertions.
+Provider tests mock inference; a separate manual smoke command makes a real, potentially billable request:
 
-## Project structure
+```powershell
+.\backend\.venv313\Scripts\python.exe backend/smoke_nemotron.py
+```
 
-| Location | Responsibility |
-| --- | --- |
-| `backend/app/main.py` | HTTP endpoints and orchestration. |
-| `backend/app/plan_models.py` | Strict proposed-plan contracts. |
-| `backend/app/reviews.py` | Temporary review, revision, and approval state. |
-| `backend/app/try_nemotron.py` | Nebius client and structured generation. |
-| `backend/app/execution.py` | Approval-checked dispatch. |
-| `backend/app/demo_runner.py` | Bounded local worker and result storage. |
-| `backend/app/demo_worker.py` | Trusted interpreter for supported checks. |
-| `backend/app/demo_target.py` | Bundled application under test. |
-| `backend/demo/openapi.json` | Sample API contract. |
-| `tests/` | Automated application and worker tests. |
-| `docs/milestones/` | Development roadmap and scope. |
-| `docs/Explanation_For_Milestone4/` | Review, revision, approval, and dispatch decisions. |
+Execution integration tests use a real temporary HTTP server and worker subprocess, including state change, follow-up verification, cleanup, assertion mismatch, redirect refusal and idempotency. React interaction tests cover upload through approval and evidence using mocked API responses. These are not visual browser tests.
+
+## Troubleshooting
+
+- **401:** supply the application token, not the Nebius key.
+- **400/413/422:** check file size, JSON/OpenAPI fields, request types or target policy. Basic OpenAPI checks are not full schema/reference validation.
+- **404:** review/result may have expired or been lost after restart.
+- **409:** refresh the review; its revision, target, questions or approval may have changed.
+- **429/503:** concurrency/storage limit, missing configuration, or disabled runner.
+- **502/504:** provider/output validation failure or timeout. Invalid output gets one fresh attempt, then a controlled error.
+- **Runner error:** inspect the report and reset fixtures before a new run if state may have changed.
+
+See [completion decisions](docs/Completion_Decisions.md) and [milestone status](docs/milestones/README.md) for design tradeoffs and remaining deployment verification.
 
 ## License 
 Copyright (c) 2026 Ryan Pugh
